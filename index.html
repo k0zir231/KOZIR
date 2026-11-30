@@ -392,7 +392,7 @@ body[data-view="portfolio"] #v-portfolio,body[data-view="files"] #v-files{displa
   /*
     SUPABASE SETUP:
     1) Create a Supabase project.
-    2) Create a Storage bucket named "files" and make it Public.
+    2) Create a Storage bucket named "files". This page opens files using temporary signed URLs, so the bucket may remain Private.
     3) Create an Auth user for the site owner in Authentication -> Users.
     4) Add the Storage policies described below the page.
     5) Replace SUPABASE_URL and SUPABASE_ANON_KEY with the values from:
@@ -438,6 +438,10 @@ body[data-view="portfolio"] #v-portfolio,body[data-view="files"] #v-files{displa
     tt = setTimeout(function(){ toast.classList.remove('show'); }, 4000);
   }
 
+  function displayName(f){
+    return (f && f.metadata && (f.metadata.originalName || f.metadata.original_name)) || (f && f.name) || 'Файл';
+  }
+
   function fmtSize(n){
     if (n < 1024) return n + ' Б';
     if (n < 1048576) return Math.round(n / 1024) + ' КБ';
@@ -459,10 +463,13 @@ body[data-view="portfolio"] #v-portfolio,body[data-view="files"] #v-files{displa
     outBtn.disabled = on;
   }
 
-  function getPublicUrl(name){
-    if (!supabase) return '#';
-    var result = supabase.storage.from(BUCKET).getPublicUrl(name);
-    return result.data.publicUrl;
+  function getSignedUrl(name){
+    if (!supabase) return Promise.reject(new Error('Supabase не подключён'));
+    return supabase.storage.from(BUCKET).createSignedUrl(name, 60 * 60).then(function(result){
+      if (result.error) throw result.error;
+      if (!result.data || !result.data.signedUrl) throw new Error('Supabase не вернул ссылку на файл');
+      return result.data.signedUrl;
+    });
   }
 
   function render(){
@@ -475,15 +482,31 @@ body[data-view="portfolio"] #v-portfolio,body[data-view="files"] #v-files{displa
 
       var a = document.createElement('a');
       a.className = 'file';
-      a.href = getPublicUrl(f.name);
+      a.href = '#';
       a.target = '_blank';
       a.rel = 'noopener';
-      a.setAttribute('download', f.name);
+      var shownName = displayName(f);
+      a.setAttribute('download', shownName);
+      a.setAttribute('aria-label', 'Открыть файл ' + shownName);
+      a.addEventListener('click', function(ev){
+        if (a.dataset.ready !== '1') {
+          ev.preventDefault();
+          note(a.dataset.error || 'Готовлю ссылку на файл…');
+        }
+      });
       a.innerHTML =
         '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h8l6 6v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm7 1.500V9h5.500L13 3.500Z"/></svg><span></span><small></small>';
-      a.querySelector('span').textContent = f.name;
+      a.querySelector('span').textContent = shownName;
       a.querySelector('small').textContent = fmtSize(f.metadata && f.metadata.size ? Number(f.metadata.size) : 0);
       row.appendChild(a);
+
+      getSignedUrl(f.name).then(function(url){
+        a.href = url;
+        a.dataset.ready = '1';
+      }).catch(function(e){
+        a.dataset.error = errmsg(e);
+        a.title = a.dataset.error;
+      });
 
       if (supabase && window.__supabaseAuthed) {
         var d = document.createElement('button');
@@ -609,15 +632,21 @@ body[data-view="portfolio"] #v-portfolio,body[data-view="files"] #v-files{displa
       return;
     }
 
-    var name = String(file.name)
-      .replace(/[\\\/:*?"<>|\u0000-\u001f]/g, '_')
-      .trim()
-      .slice(0, 100);
+    var originalName = String(file.name || 'file').normalize('NFC').trim();
+    var safeName = originalName
+      .replace(/[^A-Za-z0-9._-]/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^\.+|\.+$/g, '')
+      .slice(0, 80);
 
-    if (!name) {
-      note('Некорректное имя файла');
-      return;
-    }
+    if (!safeName || safeName === '.' || safeName === '..') safeName = 'file';
+
+    // Always use a unique, ASCII-only Storage key. Keep the original filename
+    // in object metadata so it is still shown to the user in the file list.
+    var randomPart = (window.crypto && window.crypto.randomUUID)
+      ? window.crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+      : Math.random().toString(36).slice(2, 14);
+    var name = 'upload-' + Date.now() + '-' + randomPart + '-' + safeName;
 
     busy(true);
     note('Загружаю в Supabase Storage…');
@@ -625,7 +654,8 @@ body[data-view="portfolio"] #v-portfolio,body[data-view="files"] #v-files{displa
     supabase.storage.from(BUCKET).upload(name, file, {
       cacheControl: '3600',
       upsert: true,
-      contentType: file.type || 'application/octet-stream'
+      contentType: file.type || 'application/octet-stream',
+      metadata: { originalName: originalName }
     }).then(function(result){
       if (result.error) throw result.error;
       return load();
