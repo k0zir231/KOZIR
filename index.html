@@ -350,20 +350,41 @@ body[data-view="portfolio"] #v-portfolio,body[data-view="files"] #v-files{displa
 
 (function(){
   var VIEWS = ['home', 'portfolio', 'files'];
-  function go(v){
-    if (VIEWS.indexOf(v) < 0) v = 'home';
-    document.body.setAttribute('data-view', v);
-  }
-  [].forEach.call(document.querySelectorAll('.tabs a'), function(a){
-    a.addEventListener('click', function(e){
-      e.preventDefault();
-      var v = a.getAttribute('href').slice(1);
-      go(v);
-      try { history.replaceState(null, '', '#' + v); } catch (err) {}
+  var tabs = document.querySelector('.tabs');
+
+  function go(view){
+    if (VIEWS.indexOf(view) === -1) view = 'home';
+    document.body.setAttribute('data-view', view);
+
+    // Keep the selected tab accessible and in sync with the visible section.
+    Array.prototype.forEach.call(tabs.querySelectorAll('a[href^="#"]'), function(link){
+      var active = link.getAttribute('href') === '#' + view;
+      if (active) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
     });
+  }
+
+  // Delegate clicks from the whole tab bar (works for taps and clicks).
+  tabs.addEventListener('click', function(event){
+    var link = event.target.closest('a[href^="#"]');
+    if (!link || !tabs.contains(link)) return;
+
+    var view = link.getAttribute('href').slice(1);
+    if (VIEWS.indexOf(view) === -1) return;
+
+    event.preventDefault();
+    go(view);
+    if (location.hash !== '#' + view) {
+      history.pushState({ view: view }, '', '#' + view);
+    }
   });
-  window.addEventListener('hashchange', function(){ go(location.hash.slice(1)); });
-  go(location.hash.slice(1));
+
+  function syncFromUrl(){
+    go(location.hash.slice(1) || 'home');
+  }
+  window.addEventListener('hashchange', syncFromUrl);
+  window.addEventListener('popstate', syncFromUrl);
+  syncFromUrl();
 })();
 
 /* ---- files stored in Supabase Storage ---- */
@@ -684,7 +705,6 @@ body[data-view="portfolio"] #v-portfolio,body[data-view="files"] #v-files{displa
   }
 
   refreshAuth().then(load);
-})();
 })();
 </script>
 </body></html>
